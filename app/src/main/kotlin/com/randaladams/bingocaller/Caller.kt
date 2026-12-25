@@ -2,6 +2,8 @@ package com.randaladams.bingocaller
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.os.Bundle
 import android.os.Handler
@@ -40,6 +42,8 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
     private var tts: TextToSpeech? = null
     private var ready = false
     private var player: MediaPlayer? = null
+    private var hush: AudioTrack? = null
+    private var spoken = ""
     private var pending: String? = null
     /** Said after a pause once the current words are finished. */
     private var repeat: String? = null
@@ -128,9 +132,8 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
         engine.setSpeechRate(character.rate * speed)
         Log.i(TAG, "say [${character.label}, ${voice?.name}] $text")
         val id = token.toString()
-        val result = if (character.effect != null) engine.synthesizeToFile(text, Bundle(), file(id), id)
-        else engine.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), id)
-        if (result != TextToSpeech.SUCCESS) busy = false
+        spoken = text
+        if (engine.synthesizeToFile(text, Bundle(), file(id), id) != TextToSpeech.SUCCESS) speakDirectly()
     }
 
     private fun quiet() {
@@ -140,7 +143,7 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
         if (next == null) { busy = false; return }
         val waiting = token
         // stop() changes the token, which cancels the repeat.
-        main.postDelayed({ if (token == waiting) speak(next) }, REPEAT_PAUSE_MS)
+        main.postDelayed({ if (token == waiting) speak(next) }, REPEAT_PAUSE_MS - VoiceFx.LEAD_MS)
     }
 
     private fun file(id: String) = File(context.cacheDir, "call-$id.wav")
@@ -149,11 +152,38 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
         if (id != token.toString()) { id?.let { file(it).delete() }; return }
         val effect = character.effect
         val source = file(id)
-        if (effect == null || !source.exists()) { quiet(); return }
+        // No file: this was spoken directly.
+        if (!source.exists()) { quiet(); return }
         thread {
-            runCatching { VoiceFx.apply(source.readBytes(), effect)?.let { source.writeBytes(it) } }
+            val result = runCatching { VoiceFx.apply(source.readBytes(), effect)?.also { source.writeBytes(it) } }.getOrNull()
+            if (result != null) Log.i(TAG, "opening loudness %.2f -> %.2f".format(Locale.US, VoiceFx.openingBefore, VoiceFx.openingAfter))
             main.post { play(id, source) }
         }
+    }
+
+    /** Plain speech, for engines that cannot record to a file. */
+    private fun speakDirectly() {
+        Log.w(TAG, "speaking directly")
+        token++
+        if (tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, Bundle(), token.toString()) != TextToSpeech.SUCCESS) busy = false
+    }
+
+    /** Keeps the phone's audio running between calls, so it does not fade in on the next letter. */
+    fun keepAwake(on: Boolean) {
+        hush?.release()
+        hush = null
+        if (!on) return
+        hush = runCatching {
+            val sound = VoiceFx.hush(24000)
+            AudioTrack.Builder().setAudioAttributes(attributes).setTransferMode(AudioTrack.MODE_STATIC)
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(24000).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                .setBufferSizeInBytes(sound.size * 2).build().apply {
+                    write(sound, 0, sound.size)
+                    setLoopPoints(0, sound.size, -1)
+                    play()
+                }
+        }.onFailure { Log.w(TAG, "keep awake failed", it) }.getOrNull()
     }
 
     private fun play(id: String, source: File) {
@@ -167,6 +197,7 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
                 setOnErrorListener { _, _, _ -> done(); true }
                 prepare()
                 start()
+                Log.i(TAG, "playing")
             }
         } catch (e: Exception) {
             Log.w(TAG, "playback failed", e)
@@ -175,7 +206,10 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
     }
 
     private fun failed(id: String?) {
-        if (id == token.toString()) { Log.w(TAG, "speech failed"); busy = false }
+        if (id != token.toString()) return
+        Log.w(TAG, "speech failed")
+        // A file means that recording failed: try once more without one.
+        if (file(id).delete()) speakDirectly() else busy = false
     }
 
     fun stop() {
@@ -188,7 +222,7 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
         player = null
     }
 
-    fun shutdown() { stop(); tts?.shutdown(); tts = null }
+    fun shutdown() { stop(); keepAwake(false); tts?.shutdown(); tts = null }
 
     companion object {
         const val TAG = "BingoCaller"

@@ -110,6 +110,7 @@ class MainActivity : Activity() {
         if (game.finished) return
         Log.i(Caller.TAG, "start in $delay ms")
         playing = true
+        caller.keepAwake(true)
         nextAt = SystemClock.elapsedRealtime() + delay
         show(Screen.GAME)
         handler.removeCallbacks(ticker)
@@ -120,6 +121,7 @@ class MainActivity : Activity() {
         playing = false
         handler.removeCallbacks(ticker)
         caller.stop()
+        caller.keepAwake(false)
     }
 
     private fun stopCalling() { pauseCalling(); show(screen) }

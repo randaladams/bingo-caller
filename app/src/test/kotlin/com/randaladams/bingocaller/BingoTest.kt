@@ -45,12 +45,20 @@ class BingoTest {
         val b = ByteBuffer.allocate(44 + n * 2).order(ByteOrder.LITTLE_ENDIAN)
         b.put("RIFF".toByteArray()).putInt(36 + n * 2).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
         b.putInt(22050).putInt(44100).putShort(2).putShort(16).put("data".toByteArray()).putInt(n * 2)
-        repeat(n) { b.putShort((sin(it * 0.06) * 12000).toInt().toShort()) }
-        for (e in VoiceFx.Effect.entries) {
+        // A quiet "letter", a gap, then a loud "number".
+        repeat(n) {
+            val size = if (it < 5000) 2500 else if (it < 8000) 0 else 12000
+            b.putShort((sin(it * 0.06) * size).toInt().toShort())
+        }
+        for (e in listOf(null) + VoiceFx.Effect.entries) {
             val out = VoiceFx.apply(b.array(), e)!!
-            assertEquals(b.array().size, out.size)
-            assertArrayEquals(b.array().copyOf(44), out.copyOf(44))
-            assertFalse(out.contentEquals(b.array()))
+            val w = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(out.size - 44, w.getInt(40))
+            assertEquals(22050, w.getInt(24))
+            val lead = 22050 * VoiceFx.LEAD_MS / 1000
+            fun loudest(from: Int, to: Int) = (from until to).maxOf { kotlin.math.abs(w.getShort(44 + it * 2).toInt()) }
+            assertTrue(loudest(0, lead) < 10)
+            assertTrue("letter $e", loudest(lead + 1000, lead + 4000) > 0.8 * loudest(lead + 10000, lead + 18000))
         }
         assertNull(VoiceFx.apply(ByteArray(10), VoiceFx.Effect.ROBOT))
     }

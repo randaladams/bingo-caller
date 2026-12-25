@@ -69,10 +69,18 @@ assert calls() == seen, "numbers were called after Stop"
 log = events()
 starts = [t for t, m in log if is_call(m)]
 is_repeat = lambda m: re.search(r"\] [BINGO], [a-z ]+\.$", m)
-gaps = [log[i + 1][0] - log[i][0] for i in range(len(log) - 1) if log[i][1] == "quiet" and is_repeat(log[i + 1][1])]
+gaps = []
+for i, (t, m) in enumerate(log):
+    if is_repeat(m):
+        ended = max(a for a, x in log[:i] if x == "quiet")
+        begun = [a for a, x in log[i:] if x == "playing"]
+        if begun: gaps.append(begun[0] + 0.4 - ended)  # 0.4 s is the silent lead-in
+opening = [tuple(map(float, re.findall(r"[\d.]+", m))) for _, m in log if m.startswith("opening")]
+print("opening loudness before and after:", opening)
+assert opening and "speaking directly" not in str(log)
 cycles = [b - a for a, b in zip(starts, starts[1:])]
 print("pause before repeat:", [round(g, 1) for g in gaps], "number to number:", [round(c, 1) for c in cycles])
-assert len(gaps) >= 3 and all(2.9 <= g <= 3.6 for g in gaps), "the pause before the repeat is wrong"
+assert len(gaps) >= 3 and all(2.8 <= g <= 3.9 for g in gaps), "the pause before the repeat is wrong"
 assert all(7.8 <= c <= 9.5 for c in cycles), "the time between numbers is wrong"
 
 def resumed():

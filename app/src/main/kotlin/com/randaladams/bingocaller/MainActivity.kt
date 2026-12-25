@@ -346,7 +346,7 @@ class MainActivity : Activity() {
             show(Screen.SETTINGS)
             sample()
         }
-        if (caller.character.isHuman) body.addView(button("Try a different ${caller.character.label.lowercase()}", LIME, INK, 18) { otherVoice() }, size(MATCH_PARENT, dp(52)))
+        if (caller.character.isHuman) body.addView(button(otherLabel(), LIME, INK, 18) { otherVoice() }, size(MATCH_PARENT, dp(52)))
 
         heading("Voice speed")
         choices(listOf("Slow", "Normal", "Fast"), speed) {
@@ -364,15 +364,19 @@ class MainActivity : Activity() {
 
     private fun sample() = caller.say(Game.phrase(14))
 
+    private fun otherLabel(): String {
+        val male = caller.character == Character.MAN
+        val count = caller.variants(male).size
+        val now = (if (male) caller.manIndex else caller.womanIndex) % count + 1
+        return "Try a different ${caller.character.label.lowercase()} ($now of $count)"
+    }
+
     private fun otherVoice() {
         val male = caller.character == Character.MAN
-        val count = caller.voices(male).size
-        if (count < 2) {
-            toast("Your phone has no other ${caller.character.label.lowercase()}'s voice installed")
-            return
-        }
+        val count = caller.variants(male).size
         if (male) caller.manIndex = (caller.manIndex + 1) % count else caller.womanIndex = (caller.womanIndex + 1) % count
         prefs.edit().putInt("man", caller.manIndex).putInt("woman", caller.womanIndex).apply()
+        show(Screen.SETTINGS)
         sample()
     }
 

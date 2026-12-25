@@ -94,6 +94,23 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
         pending?.let { pending = null; speak(it) }
     }
 
+    /** One choice behind "Try a different man" or woman: a phone voice and how high it speaks. */
+    class Variant(val voice: Voice?, val pitch: Float)
+
+    /**
+     * Phones often list men's voices that are not downloaded and play the same one for all of them.
+     * Nothing reports that, so each man also gets his own pitch and always sounds different.
+     */
+    fun variants(male: Boolean): List<Variant> {
+        val list = voices(male)
+        if (!male && list.size > 1) return list.map { Variant(it, 1f) }
+        // With no known man's voice, start from the default one and lower it.
+        val base = if (male && list.isEmpty()) 0.75f else 1f
+        return List(maxOf(list.size, PITCHES.size)) {
+            Variant(list.getOrNull(if (list.isEmpty()) 0 else it % list.size), base * PITCHES[it % PITCHES.size])
+        }
+    }
+
     fun voices(male: Boolean): List<Voice> {
         val all = runCatching { tts?.voices }.getOrNull().orEmpty().filter {
             it.locale.language == "en" && !it.isNetworkConnectionRequired &&
@@ -119,18 +136,15 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
         val engine = tts
         if (engine == null) { busy = false; return }
         if (!ready) { pending = text; return }
-        val list = voices(character.male)
+        val list = variants(character.male)
         val index = if (character == Character.WOMAN) womanIndex else if (character == Character.MAN) manIndex else 0
-        val voice = list.getOrNull(if (list.isEmpty()) 0 else index % list.size)
-        var pitch = character.pitch
-        if (voice != null) engine.voice = voice else {
-            engine.setLanguage(Locale.US)
-            // No voice we know to be a man's: lower the default one instead.
-            if (character.male) pitch *= 0.75f
-        }
+        val variant = list[index % list.size]
+        val voice = variant.voice
+        val pitch = character.pitch * variant.pitch
+        if (voice != null) engine.voice = voice else engine.setLanguage(Locale.US)
         engine.setPitch(pitch)
         engine.setSpeechRate(character.rate * speed)
-        Log.i(TAG, "say [${character.label}, ${voice?.name}] $text")
+        Log.i(TAG, "say [${character.label}, ${voice?.name}, pitch $pitch] $text")
         val id = token.toString()
         spoken = text
         if (engine.synthesizeToFile(text, Bundle(), file(id), id) != TextToSpeech.SUCCESS) speakDirectly()
@@ -155,6 +169,7 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
         // No file: this was spoken directly.
         if (!source.exists()) { quiet(); return }
         thread {
+            runCatching { source.readBytes() }.onSuccess { Log.i(TAG, "raw ${it.size} bytes, ${it.contentHashCode()}") }
             val result = runCatching { VoiceFx.apply(source.readBytes(), effect)?.also { source.writeBytes(it) } }.getOrNull()
             if (result != null) Log.i(TAG, "opening loudness %.2f -> %.2f".format(Locale.US, VoiceFx.openingBefore, VoiceFx.openingAfter))
             main.post { play(id, source) }
@@ -226,6 +241,7 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
 
     companion object {
         const val TAG = "BingoCaller"
+        private val PITCHES = floatArrayOf(1f, 0.82f, 1.16f, 0.7f, 0.91f, 1.3f)
         private const val REPEAT_PAUSE_MS = 3000L
         private const val GOOGLE = "com.google.android.tts"
         private val MEN = setOf("iom", "iol", "tpd", "rjs", "gbb", "gbd", "aub", "aud", "end", "ene")

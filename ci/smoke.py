@@ -96,6 +96,14 @@ shot("3-paused"); tap("Continue game"); wait = resumed(); print("resumed after",
 assert 2.8 <= wait <= 4.5, "wrong pause after Continue"
 tap("Bingo!"); tap("Confirm bingo"); find("Confirmed after"); shot("4-winner")
 tap("Keep playing"); assert resumed() >= 2.8; tap("Settings"); shot("5-settings")
+tap("Man"); time.sleep(4)
+start = len(events())
+for i in range(6): tap("Try a different man"); time.sleep(4)
+men = [re.search(r"\[Man, (.*?), pitch (.*?)\]", m).groups() for _, m in events()[start:] if "[Man," in m]
+raw = [m for _, m in events()[start:] if m.startswith("raw")]
+print("men:", men); print("men audio:", raw)
+assert len(set(men)) == 6 and len(set(raw)) == 6, "some men's voices are the same"
+shot("5-man")
 for v in ["Man", "Robot", "Cow", "Dog", "Cat", "Duck", "Chipmunk", "Bear", "Woman"]:
     tap(v, scroll=True); time.sleep(4)
 adb("shell", "input", "keyevent", "BACK"); time.sleep(2); find("Stop")

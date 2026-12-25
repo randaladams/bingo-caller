@@ -21,9 +21,12 @@ jobs:
           path: ~/.android/debug.keystore
           key: signing-key-v1
       - name: Test and build
+        env: { ANDROID_USER_HOME: /home/runner/.android }
         run: |
+          mkdir -p "$ANDROID_USER_HOME"
           gradle --no-daemon testReleaseUnitTest assembleRelease
           cp app/build/outputs/apk/release/app-release.apk bingo-caller.apk
+          "$(ls -d $ANDROID_HOME/build-tools/* | tail -1)/apksigner" verify --print-certs bingo-caller.apk
       - name: Allow the emulator to use hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -41,6 +44,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: screenshots, path: shots, if-no-files-found: ignore }
+      - name: Print screenshot preview
+        if: always()
+        run: |
+          sudo apt-get install -y -qq imagemagick >/dev/null
+          montage shots/*.png -tile 4x -geometry 400x+8+8 -background gray sheet.jpg
+          convert sheet.jpg -quality 60 sheet.jpg
+          echo SHEET-START; base64 -w 1000 sheet.jpg; echo SHEET-END
       - name: Release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh release create "v1.${{ github.run_number }}" bingo-caller.apk --target "$GITHUB_SHA" --title "Bingo Caller 1.${{ github.run_number }}" --notes "Download bingo-caller.apk on your Android phone and open it to install."

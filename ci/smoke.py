@@ -38,6 +38,15 @@ def tap(label, scroll=False):
 def shot(name):
     open(f"shots/{name}.png", "wb").write(adb("exec-out", "screencap", "-p", binary=True))
 
+def events():
+    """The app's log as (seconds, message)."""
+    out = []
+    for h, m, sec, msg in re.findall(r"(\d\d):(\d\d):(\d\d\.\d+) .*? BingoCaller: (.*)", adb("logcat", "-d", "-s", "BingoCaller")):
+        out.append((int(h) * 3600 + int(m) * 60 + float(sec), msg.strip()))
+    return out
+
+def is_call(msg): return re.search(r"\] (?:\D*! )?[BINGO], \d+\.", msg)
+
 def calls():
     # One line per spoken number, in order.
     return [int(n) for n in re.findall(r"say \[.*?\] (?:\D*! )?[BINGO], (\d+)\. [BINGO],", adb("logcat", "-d", "-s", "BingoCaller"))]
@@ -49,6 +58,11 @@ adb("logcat", "-c")
 adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
 time.sleep(4)
 find("0 of 75 called"); shot("1-ready")
+tap("Settings")
+# Shortest interval, so the 3 second pause is what decides the timing.
+x1, y1, x2, y2 = map(int, re.findall(r"\d+", find("Seconds between numbers")["bounds"]))
+adb("shell", "input", "tap", str(x1 + 45), str((y1 + y2) // 2)); time.sleep(1)
+find("5 seconds"); tap("Back")
 tap("Start"); time.sleep(45); shot("2-calling")
 tap("Stop"); time.sleep(1)
 seen = calls(); print("called:", seen)
@@ -56,27 +70,29 @@ assert len(seen) >= 4 and len(set(seen)) == len(seen), "expected several differe
 find(f"{len(seen)} of 75 called"); time.sleep(10)
 assert calls() == seen, "numbers were called after Stop"
 
-def enter(n):
-    for d in str(n): key(d)
-    key("Add")
+log = events()
+starts = [t for t, m in log if is_call(m)]
+gaps = [log[i + 1][0] - log[i][0] for i in range(len(log) - 1) if log[i][1] == "quiet" and is_call(log[i + 1][1])]
+print("pauses:", [round(g, 1) for g in gaps], "between calls:", [round(b - a, 1) for a, b in zip(starts, starts[1:])])
+assert len(gaps) >= 3 and all(2.8 <= g <= 6 for g in gaps), "the pause between calls is wrong"
 
-def key(k):
-    n = [n for n in nodes() if n["text"] == k and n["class"].endswith("Button")][0]
-    x1, y1, x2, y2 = map(int, re.findall(r"\d+", n["bounds"]))
-    adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2)); time.sleep(0.6)
+def resumed():
+    """Seconds from the latest resume to the number that followed it."""
+    time.sleep(6)
+    log = events()
+    i = max(i for i, (t, m) in enumerate(log) if m == "start in 3000 ms")
+    return next(t for t, m in log[i:] if is_call(m)) - log[i][0]
 
-tap("Bingo!"); find("Game paused")
-wrong = next(n for n in range(1, 76) if n not in seen)
-enter(wrong); find("Not called"); find("A number was not called"); shot("3-not-called")
-tap("Remove")
-for n in seen[:4]: enter(n)
-shot("4-check"); tap("Confirm bingo"); find("Confirmed after"); shot("5-winner")
-tap("Keep playing"); time.sleep(3); tap("Settings"); shot("6-settings")
+tap("Bingo!"); find("Game paused"); find(f"{len(seen)} of 75 called. Last one"); time.sleep(8)
+assert calls() == seen, "numbers were called while paused"
+shot("3-paused"); tap("Continue game"); wait = resumed(); print("resumed after", round(wait, 1))
+assert 2.8 <= wait <= 4.5, "wrong pause after Continue"
+tap("Bingo!"); tap("Confirm bingo"); find("Confirmed after"); shot("4-winner")
+tap("Keep playing"); assert resumed() >= 2.8; tap("Settings"); shot("5-settings")
 for v in ["Man", "Robot", "Cow", "Dog", "Cat", "Duck", "Chipmunk", "Bear", "Woman"]:
     tap(v, scroll=True); time.sleep(4)
-shot("7-voices")
 adb("shell", "input", "keyevent", "BACK"); time.sleep(2); find("Stop")
-tap("Stop"); tap("New game"); shot("8-dialog")
+tap("Stop"); tap("New game"); shot("6-dialog")
 tap("NEW GAME") if any(n["text"] == "NEW GAME" for n in nodes()) else adb("shell", "input", "keyevent", "BACK")
 log = adb("logcat", "-d")
 print(adb("logcat", "-d", "-s", "BingoCaller"))

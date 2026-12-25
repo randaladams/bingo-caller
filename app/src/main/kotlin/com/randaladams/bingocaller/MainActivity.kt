@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -39,8 +40,6 @@ class MainActivity : Activity() {
     private var playing = false
     private var resumeAfterSettings = false
     private var nextAt = 0L
-    private val entered = mutableListOf<Int>()
-    private var typed = ""
 
     private var interval = 8
     private var twice = true
@@ -56,7 +55,9 @@ class MainActivity : Activity() {
     private val ticker = object : Runnable {
         override fun run() {
             if (!playing) return
-            if (SystemClock.elapsedRealtime() >= nextAt && !caller.isBusy) callNext()
+            val now = SystemClock.elapsedRealtime()
+            // The quiet gap starts when the voice finishes, and counts toward the chosen interval.
+            if (caller.isBusy) nextAt = maxOf(nextAt, now + PAUSE_MS) else if (now >= nextAt) callNext()
             updateGame()
             if (playing) handler.postDelayed(this, 200)
         }
@@ -67,7 +68,7 @@ class MainActivity : Activity() {
         volumeControlStream = AudioManager.STREAM_MUSIC
         prefs = getSharedPreferences("bingo", MODE_PRIVATE)
         fonts = Fonts(this)
-        interval = prefs.getInt("interval", 8).coerceIn(3, 30)
+        interval = prefs.getInt("interval", 8).coerceIn(MIN_SECONDS, MAX_SECONDS)
         twice = prefs.getBoolean("twice", true)
         keepOn = prefs.getBoolean("keepOn", true)
         speed = prefs.getInt("speed", 1).coerceIn(0, 2)
@@ -105,10 +106,11 @@ class MainActivity : Activity() {
 
     // ---- Game actions ----
 
-    private fun startCalling() {
+    private fun startCalling(delay: Long = 0) {
         if (game.finished) return
+        Log.i(Caller.TAG, "start in $delay ms")
         playing = true
-        nextAt = 0
+        nextAt = SystemClock.elapsedRealtime() + delay
         show(Screen.GAME)
         handler.removeCallbacks(ticker)
         handler.post(ticker)
@@ -153,8 +155,6 @@ class MainActivity : Activity() {
 
     private fun someoneHasBingo() {
         pauseCalling()
-        entered.clear()
-        typed = ""
         show(Screen.CHECK)
         caller.say("Bingo! Hold your cards while we check.")
     }
@@ -172,7 +172,7 @@ class MainActivity : Activity() {
 
     private fun closeSettings() {
         caller.stop()
-        if (resumeAfterSettings) startCalling() else show(Screen.GAME)
+        if (resumeAfterSettings) startCalling(PAUSE_MS) else show(Screen.GAME)
         resumeAfterSettings = false
     }
 
@@ -189,7 +189,7 @@ class MainActivity : Activity() {
         getWindow().decorView.systemUiVisibility = if (next == Screen.WINNER) 0
             else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        if (playing && keepOn) getWindow().addFlags(flag) else getWindow().clearFlags(flag)
+        if ((playing || next == Screen.CHECK) && keepOn) getWindow().addFlags(flag) else getWindow().clearFlags(flag)
         val view = when (next) {
             Screen.GAME -> gameScreen()
             Screen.CHECK -> checkScreen()
@@ -250,89 +250,28 @@ class MainActivity : Activity() {
         recent?.let { if (it.text.toString() != before) it.text = before }
     }
 
+    /** The game is paused: show every called number so the card can be read against the board. */
     private fun checkScreen(): View = column(16, 12, 16, 16).apply {
         addView(text("Game paused", 38, fonts.display))
-        addView(text("Type the numbers in the winning line. Skip the free space.", 17, fonts.medium))
-
-        val list = column(0, 0, 0, 0)
-        for (n in entered.reversed()) {
-            val ok = game.wasCalled(n)
-            val item = row().apply { background = shape(WHITE, 6); setPadding(dp(14), 0, 0, 0) }
-            item.addView(text(Game.label(n), 24, fonts.bold), size(dp(84), WRAP_CONTENT))
-            item.addView(text(if (ok) "✓ Called" else "✕ Not called", 18, fonts.bold, if (ok) 0xFF2F5E00.toInt() else 0xFFB80D12.toInt()), weight(1f))
-            item.addView(plainButton("Remove") { entered.remove(n); show(Screen.CHECK) }, size(WRAP_CONTENT, dp(46)))
-            list.addView(item, size(MATCH_PARENT, dp(46)).apply { bottomMargin = dp(6) })
-        }
-        addView(ScrollView(context).apply { addView(list) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = dp(12) })
-
-        val field = row()
-        field.addView(text("Number", 18, fonts.medium), weight(1f))
-        field.addView(text(typed.ifEmpty { "–" }, 30, fonts.bold))
-        addView(field, size(MATCH_PARENT, dp(44)))
-        addView(View(context).apply { setBackgroundColor(INK) }, size(MATCH_PARENT, dp(3)).apply { bottomMargin = dp(10) })
-
-        for (line in listOf("1 2 3", "4 5 6", "7 8 9", "Delete 0 Add")) {
-            val keys = row()
-            line.split(" ").forEachIndexed { i, key ->
-                keys.addView(button(key, LIGHT_LIME, INK, if (key.length > 1) 20 else 24) { press(key) },
-                    LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { if (i > 0) leftMargin = dp(6) })
-            }
-            addView(keys, size(MATCH_PARENT, dp(50)).apply { bottomMargin = dp(6) })
-        }
-
-        val bad = entered.any { !game.wasCalled(it) }
-        val ready = entered.size >= 4 && !bad
-        val label = if (bad) "A number was not called" else if (!ready) "Enter at least 4 numbers" else "Confirm bingo"
-        addView(button(label, if (ready) RED else LIME, if (ready) WHITE else OLIVE, 21) { confirmBingo() }.apply {
-            isEnabled = ready
-            if (!ready) background = shape(LIME, 10, OLIVE)
-        }, size(MATCH_PARENT, dp(58)).apply { topMargin = dp(8) })
-        addView(button(if (game.finished) "Not a bingo, go back" else "Not a bingo, keep playing", INK, WHITE, 20) { keepPlaying() },
-            size(MATCH_PARENT, dp(52)).apply { topMargin = dp(8) })
+        val last = game.current?.let { ". Last one: ${Game.label(it)}" }.orEmpty()
+        addView(text("${game.count} of 75 called$last", 19, fonts.medium))
+        addView(BoardView(context, fonts).also { it.game = game },
+            LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = dp(12); bottomMargin = dp(16) })
+        addView(button("Confirm bingo", RED, WHITE, 23) { confirmBingo() }, size(MATCH_PARENT, dp(66)))
+        addView(button(if (game.finished) "Back to the board" else "Continue game", INK, WHITE, 21) { keepPlaying() },
+            size(MATCH_PARENT, dp(60)).apply { topMargin = dp(10) })
     }
 
     private fun keepPlaying() {
         caller.stop()
-        if (game.finished) show(Screen.GAME) else startCalling()
-    }
-
-    private fun press(key: String) {
-        when (key) {
-            "Delete" -> typed = typed.dropLast(1)
-            "Add" -> {
-                val n = typed.toIntOrNull()
-                when {
-                    n == null -> return
-                    n !in 1..75 -> toast("Numbers go from 1 to 75")
-                    n in entered -> toast("${Game.label(n)} is already in the list")
-                    entered.size >= 24 -> toast("A card has only 24 numbers")
-                    else -> entered.add(n)
-                }
-                typed = ""
-            }
-            else -> if (typed.length < 2) typed += key
-        }
-        show(Screen.CHECK)
+        if (game.finished) show(Screen.GAME) else startCalling(PAUSE_MS)
     }
 
     private fun winnerScreen(): View = column(16, 12, 16, 16).apply {
         val middle = column(0, 0, 0, 0).apply { gravity = Gravity.CENTER }
         middle.addView(text("Bingo!", 92, fonts.display, WHITE).apply { gravity = Gravity.CENTER }, size(MATCH_PARENT, WRAP_CONTENT))
         middle.addView(text("Confirmed after ${game.count} numbers", 22, fonts.medium, WHITE).apply { gravity = Gravity.CENTER },
-            size(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(28) })
-        val tiles = entered.sorted().map { Game.letter(it) to it.toString() }.toMutableList()
-        // A row or diagonal through the middle has one number in every column but N.
-        if (tiles.map { it.first } == listOf("B", "I", "G", "O")) tiles.add(2, "N" to "FREE")
-        for (line in tiles.chunked(5)) {
-            val r = row().apply { gravity = Gravity.CENTER }
-            for ((letter, number) in line) {
-                val tile = column(0, 6, 0, 8).apply { background = shape(WHITE, 6); gravity = Gravity.CENTER }
-                tile.addView(text(letter, 20, fonts.display).apply { gravity = Gravity.CENTER })
-                tile.addView(text(number, if (number == "FREE") 17 else 28, fonts.bold).apply { gravity = Gravity.CENTER }, size(WRAP_CONTENT, dp(40)))
-                r.addView(tile, size(dp(60), WRAP_CONTENT).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
-            }
-            middle.addView(r, size(MATCH_PARENT, WRAP_CONTENT))
-        }
+            size(MATCH_PARENT, WRAP_CONTENT))
         addView(ScrollView(context).apply { isFillViewport = true; addView(middle) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         addView(button("New game", 0xFFFFFFFF.toInt(), INK, 24) { newGame() }, size(MATCH_PARENT, dp(66)).apply { topMargin = dp(12) })
         if (!game.finished) addView(button("Keep playing for another bingo", RED, WHITE, 19) { keepPlaying() }.apply {
@@ -378,14 +317,14 @@ class MainActivity : Activity() {
         card.addView(value)
         card.addView(SeekBar(this).apply {
             contentDescription = "Seconds between numbers"
-            max = 27
-            progress = interval - 3
+            max = MAX_SECONDS - MIN_SECONDS
+            progress = interval - MIN_SECONDS
             progressTintList = ColorStateList.valueOf(INK)
             thumbTintList = ColorStateList.valueOf(INK)
             progressBackgroundTintList = ColorStateList.valueOf(INK)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, user: Boolean) {
-                    interval = p + 3
+                    interval = p + MIN_SECONDS
                     value.text = "$interval seconds"
                     prefs.edit().putInt("interval", interval).apply()
                 }
@@ -393,7 +332,7 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
         }, size(MATCH_PARENT, dp(48)))
-        card.addView(text("If the voice is still talking, the next number waits for it.", 16, fonts.medium))
+        card.addView(text("Includes a 3 second pause after each call. A long call can stretch the time a little.", 16, fonts.medium))
         body.addView(card)
 
         heading("Voice")
@@ -476,5 +415,10 @@ class MainActivity : Activity() {
 
     private fun plainButton(label: String, action: () -> Unit) = button(label, 0, INK, 17, action = action).apply { setPadding(dp(10), 0, dp(10), 0) }
 
-    private companion object { val SPEEDS = floatArrayOf(0.75f, 0.95f, 1.2f) }
+    private companion object {
+        val SPEEDS = floatArrayOf(0.75f, 0.95f, 1.2f)
+        const val PAUSE_MS = 3000L
+        const val MIN_SECONDS = 5
+        const val MAX_SECONDS = 30
+    }
 }

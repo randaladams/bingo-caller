@@ -126,13 +126,15 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
         if (result != TextToSpeech.SUCCESS) busy = false
     }
 
+    private fun quiet() { busy = false; Log.i(TAG, "quiet") }
+
     private fun file(id: String) = File(context.cacheDir, "call-$id.wav")
 
     private fun finished(id: String?) {
         if (id != token.toString()) { id?.let { file(it).delete() }; return }
         val effect = character.effect
         val source = file(id)
-        if (effect == null || !source.exists()) { busy = false; return }
+        if (effect == null || !source.exists()) { quiet(); return }
         thread {
             runCatching { VoiceFx.apply(source.readBytes(), effect)?.let { source.writeBytes(it) } }
             main.post { play(id, source) }
@@ -141,7 +143,7 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
 
     private fun play(id: String, source: File) {
         if (id != token.toString()) { source.delete(); return }
-        val done = { source.delete(); if (id == token.toString()) busy = false }
+        val done = { source.delete(); if (id == token.toString()) quiet() }
         try {
             player = MediaPlayer().apply {
                 setAudioAttributes(attributes)

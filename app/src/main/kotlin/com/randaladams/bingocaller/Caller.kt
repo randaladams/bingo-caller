@@ -1,0 +1,194 @@
+package com.randaladams.bingocaller
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
+import android.util.Log
+import java.io.File
+import java.util.Locale
+import kotlin.concurrent.thread
+
+enum class Character(
+    val label: String, val male: Boolean, val pitch: Float = 1f, val rate: Float = 1f,
+    val sound: String = "", val effect: VoiceFx.Effect? = null
+) {
+    WOMAN("Woman", false),
+    MAN("Man", true),
+    ROBOT("Robot", true, 0.8f, 0.95f, effect = VoiceFx.Effect.ROBOT),
+    COW("Cow", false, 0.6f, 0.85f, "Moo!"),
+    DOG("Dog", true, 0.85f, 1.1f, "Woof woof!"),
+    CAT("Cat", false, 1.6f, 0.95f, "Meow!"),
+    DUCK("Duck", false, 1.5f, 1f, "Quack quack!", VoiceFx.Effect.DUCK),
+    CHIPMUNK("Chipmunk", false, 2f, 1.15f, "Squeak!"),
+    BEAR("Bear", true, 0.45f, 0.85f, "Roar!");
+
+    val isHuman get() = this == WOMAN || this == MAN
+}
+
+/** Speaks through the phone's text-to-speech engine. Use from the main thread. */
+class Caller(private val context: Context, private val onProblem: (String) -> Unit) {
+    private val main = Handler(Looper.getMainLooper())
+    private val attributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    private var tts: TextToSpeech? = null
+    private var ready = false
+    private var player: MediaPlayer? = null
+    private var pending: String? = null
+    private var token = 0
+    private var busy = false
+    private var busySince = 0L
+
+    var character = Character.WOMAN
+    var speed = 1f
+    /** Which of the available woman's or man's voices to use. */
+    var womanIndex = 0
+    var manIndex = 0
+
+    /** True while talking. Gives up after 20 seconds so a stuck engine cannot stall the game. */
+    val isBusy get() = busy && SystemClock.elapsedRealtime() - busySince < 20_000
+
+    init { connect(GOOGLE) }
+
+    private fun connect(engine: String?) {
+        var self: TextToSpeech? = null
+        self = TextToSpeech(context, { status -> main.post { onInit(self, status, engine) } }, engine)
+        tts = self
+    }
+
+    private fun onInit(engine: TextToSpeech?, status: Int, name: String?) {
+        if (engine == null || engine !== tts) return
+        if (status != TextToSpeech.SUCCESS) {
+            engine.shutdown()
+            if (name != null) connect(null) else {
+                tts = null
+                busy = false
+                onProblem("This phone has no speech engine. Install \"Speech Services by Google\" from the Play Store.")
+            }
+            return
+        }
+        engine.setAudioAttributes(attributes)
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) {}
+            override fun onDone(id: String?) { main.post { finished(id) } }
+            @Deprecated("Deprecated in Java")
+            override fun onError(id: String?) { main.post { failed(id) } }
+            override fun onError(id: String?, code: Int) { main.post { failed(id) } }
+        })
+        val language = engine.setLanguage(Locale.US)
+        if (language == TextToSpeech.LANG_MISSING_DATA || language == TextToSpeech.LANG_NOT_SUPPORTED)
+            onProblem("English speech is not installed. Add it in your phone's text-to-speech settings.")
+        ready = true
+        pending?.let { pending = null; speak(it) }
+    }
+
+    fun voices(male: Boolean): List<Voice> {
+        val all = runCatching { tts?.voices }.getOrNull().orEmpty().filter {
+            it.locale.language == "en" && !it.isNetworkConnectionRequired &&
+                TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty()
+        }
+        val home = Locale.getDefault().country
+        return all.filter { isMale(it.name) == male }.sortedWith(
+            compareBy<Voice> { if (it.locale.country == home) 0 else if (it.locale.country == "US") 1 else 2 }
+                .thenByDescending { it.quality }.thenBy { it.name })
+    }
+
+    fun say(words: String) = speak(if (character.sound.isEmpty()) words else "${character.sound} $words")
+
+    private fun speak(text: String) {
+        stop()
+        busy = true
+        busySince = SystemClock.elapsedRealtime()
+        val engine = tts
+        if (engine == null) { busy = false; return }
+        if (!ready) { pending = text; return }
+        val list = voices(character.male)
+        val index = if (character == Character.WOMAN) womanIndex else if (character == Character.MAN) manIndex else 0
+        val voice = list.getOrNull(if (list.isEmpty()) 0 else index % list.size)
+        var pitch = character.pitch
+        if (voice != null) engine.voice = voice else {
+            engine.setLanguage(Locale.US)
+            // No voice we know to be a man's: lower the default one instead.
+            if (character.male) pitch *= 0.75f
+        }
+        engine.setPitch(pitch)
+        engine.setSpeechRate(character.rate * speed)
+        Log.i(TAG, "say [${character.label}, ${voice?.name}] $text")
+        val id = token.toString()
+        val result = if (character.effect != null) engine.synthesizeToFile(text, Bundle(), file(id), id)
+        else engine.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), id)
+        if (result != TextToSpeech.SUCCESS) busy = false
+    }
+
+    private fun file(id: String) = File(context.cacheDir, "call-$id.wav")
+
+    private fun finished(id: String?) {
+        if (id != token.toString()) { id?.let { file(it).delete() }; return }
+        val effect = character.effect
+        val source = file(id)
+        if (effect == null || !source.exists()) { busy = false; return }
+        thread {
+            runCatching { VoiceFx.apply(source.readBytes(), effect)?.let { source.writeBytes(it) } }
+            main.post { play(id, source) }
+        }
+    }
+
+    private fun play(id: String, source: File) {
+        if (id != token.toString()) { source.delete(); return }
+        val done = { source.delete(); if (id == token.toString()) busy = false }
+        try {
+            player = MediaPlayer().apply {
+                setAudioAttributes(attributes)
+                setDataSource(source.path)
+                setOnCompletionListener { done() }
+                setOnErrorListener { _, _, _ -> done(); true }
+                prepare()
+                start()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "playback failed", e)
+            done()
+        }
+    }
+
+    private fun failed(id: String?) {
+        if (id == token.toString()) { Log.w(TAG, "speech failed"); busy = false }
+    }
+
+    fun stop() {
+        token++
+        pending = null
+        busy = false
+        tts?.stop()
+        player?.release()
+        player = null
+    }
+
+    fun shutdown() { stop(); tts?.shutdown(); tts = null }
+
+    companion object {
+        const val TAG = "BingoCaller"
+        private const val GOOGLE = "com.google.android.tts"
+        private val MEN = setOf("iom", "iol", "tpd", "rjs", "gbb", "gbd", "aub", "aud", "end", "ene")
+        private val WOMEN = setOf("tpc", "iob", "iog", "tpf", "sfg", "gba", "gbc", "gbg", "aua", "auc", "ena", "enc")
+
+        /** Android does not say whether a voice is a man's or a woman's, so go by the known names. */
+        fun isMale(name: String): Boolean? {
+            val n = name.lowercase()
+            val code = Regex("-x-([a-z]{3})").find(n)?.groupValues?.get(1)
+            return when {
+                code in MEN -> true
+                code in WOMEN -> false
+                "female" in n || Regex("smtf\\d").containsMatchIn(n) -> false
+                "male" in n || Regex("smtm\\d").containsMatchIn(n) -> true
+                else -> null
+            }
+        }
+    }
+}

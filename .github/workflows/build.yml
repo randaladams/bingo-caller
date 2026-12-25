@@ -1,0 +1,46 @@
+name: Build APK
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: build
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      # Reusing one signing key lets a new version install over the old one.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: signing-key-v1
+      - name: Test and build
+        run: |
+          gradle --no-daemon testReleaseUnitTest assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk bingo-caller.apk
+      - name: Allow the emulator to use hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Try the app on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          disable-animations: true
+          script: adb install bingo-caller.apk && python3 ci/smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screenshots, path: shots, if-no-files-found: ignore }
+      - name: Release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "v1.${{ github.run_number }}" bingo-caller.apk --target "$GITHUB_SHA" --title "Bingo Caller 1.${{ github.run_number }}" --notes "Download bingo-caller.apk on your Android phone and open it to install."

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Bingo Caller</string>
+    <color name="lime">#97D700</color>
+    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#D40F14</item>
+        <item name="android:windowBackground">@color/lime</item>
+        <item name="android:statusBarColor">@color/lime</item>
+        <item name="android:navigationBarColor">@color/lime</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

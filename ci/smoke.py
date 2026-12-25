@@ -42,6 +42,9 @@ def calls():
     # One line per spoken number, in order.
     return [int(n) for n in re.findall(r"say \[.*?\] (?:\D*! )?[BINGO], (\d+)\. [BINGO],", adb("logcat", "-d", "-s", "BingoCaller"))]
 
+# Slow emulators show "Pixel Launcher isn't responding" over the app. Our own failures are caught in the log below.
+adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
+time.sleep(20)
 adb("logcat", "-c")
 adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
 time.sleep(4)
@@ -78,4 +81,5 @@ tap("NEW GAME") if any(n["text"] == "NEW GAME" for n in nodes()) else adb("shell
 log = adb("logcat", "-d")
 print(adb("logcat", "-d", "-s", "BingoCaller"))
 assert f"Process: {PKG}" not in log, "the app crashed:\n" + "\n".join(l for l in log.splitlines() if "AndroidRuntime" in l)
+assert f"ANR in {PKG}" not in log, "the app froze"
 print("SMOKE TEST PASSED")

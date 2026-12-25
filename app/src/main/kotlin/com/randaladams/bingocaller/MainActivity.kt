@@ -56,8 +56,8 @@ class MainActivity : Activity() {
         override fun run() {
             if (!playing) return
             val now = SystemClock.elapsedRealtime()
-            // The quiet gap starts when the voice finishes, and counts toward the chosen interval.
-            if (caller.isBusy) nextAt = maxOf(nextAt, now + PAUSE_MS) else if (now >= nextAt) callNext()
+            // After the voice finishes, wait out the rest of the interval, or a moment if none is left.
+            if (caller.isBusy) nextAt = maxOf(nextAt, now + BREATH_MS) else if (now >= nextAt) callNext()
             updateGame()
             if (playing) handler.postDelayed(this, 200)
         }
@@ -133,11 +133,13 @@ class MainActivity : Activity() {
         }
         prefs.edit().putString("game", game.save()).apply()
         nextAt = SystemClock.elapsedRealtime() + interval * 1000L
-        caller.say(Game.phrase(n, twice))
+        sayNumber(n)
         board?.refresh()
     }
 
-    private fun repeatLast() { game.current?.let { caller.say(Game.phrase(it, twice)) } }
+    private fun sayNumber(n: Int) = caller.say(Game.phrase(n), if (twice) Game.digitPhrase(n) else null)
+
+    private fun repeatLast() { game.current?.let { sayNumber(it) } }
 
     private fun newGame() {
         pauseCalling()
@@ -332,7 +334,7 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
         }, size(MATCH_PARENT, dp(48)))
-        card.addView(text("Includes a 3 second pause after each call. A long call can stretch the time a little.", 16, fonts.medium))
+        card.addView(text("If each number is said twice, there are 3 seconds between the two, so the shortest possible time is about 7 seconds.", 16, fonts.medium))
         body.addView(card)
 
         heading("Voice")
@@ -358,7 +360,7 @@ class MainActivity : Activity() {
         return ScrollView(this).apply { addView(body); settingsScroll = this }
     }
 
-    private fun sample() = caller.say(Game.phrase(14, false))
+    private fun sample() = caller.say(Game.phrase(14))
 
     private fun otherVoice() {
         val male = caller.character == Character.MAN
@@ -418,6 +420,7 @@ class MainActivity : Activity() {
     private companion object {
         val SPEEDS = floatArrayOf(0.75f, 0.95f, 1.2f)
         const val PAUSE_MS = 3000L
+        const val BREATH_MS = 1000L
         const val MIN_SECONDS = 5
         const val MAX_SECONDS = 30
     }

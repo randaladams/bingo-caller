@@ -41,6 +41,8 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
     private var ready = false
     private var player: MediaPlayer? = null
     private var pending: String? = null
+    /** Said after a pause once the current words are finished. */
+    private var repeat: String? = null
     private var token = 0
     private var busy = false
     private var busySince = 0L
@@ -99,10 +101,15 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
                 .thenByDescending { it.quality }.thenBy { it.name })
     }
 
-    fun say(words: String) = speak(if (character.sound.isEmpty()) words else "${character.sound} $words")
+    /** Says the words and then, after a pause, the repeat if there is one. Busy until both are done. */
+    fun say(words: String, repeat: String? = null) {
+        stop()
+        this.repeat = repeat
+        speak(if (character.sound.isEmpty()) words else "${character.sound} $words")
+    }
 
     private fun speak(text: String) {
-        stop()
+        token++
         busy = true
         busySince = SystemClock.elapsedRealtime()
         val engine = tts
@@ -126,7 +133,15 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
         if (result != TextToSpeech.SUCCESS) busy = false
     }
 
-    private fun quiet() { busy = false; Log.i(TAG, "quiet") }
+    private fun quiet() {
+        Log.i(TAG, "quiet")
+        val next = repeat
+        repeat = null
+        if (next == null) { busy = false; return }
+        val waiting = token
+        // stop() changes the token, which cancels the repeat.
+        main.postDelayed({ if (token == waiting) speak(next) }, REPEAT_PAUSE_MS)
+    }
 
     private fun file(id: String) = File(context.cacheDir, "call-$id.wav")
 
@@ -166,6 +181,7 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
     fun stop() {
         token++
         pending = null
+        repeat = null
         busy = false
         tts?.stop()
         player?.release()
@@ -176,6 +192,7 @@ class Caller(private val context: Context, private val onProblem: (String) -> Un
 
     companion object {
         const val TAG = "BingoCaller"
+        private const val REPEAT_PAUSE_MS = 3000L
         private const val GOOGLE = "com.google.android.tts"
         private val MEN = setOf("iom", "iol", "tpd", "rjs", "gbb", "gbd", "aub", "aud", "end", "ene")
         private val WOMEN = setOf("tpc", "iob", "iog", "tpf", "sfg", "gba", "gbc", "gbg", "aua", "auc", "ena", "enc")

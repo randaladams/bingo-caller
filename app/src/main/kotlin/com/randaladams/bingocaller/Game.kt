@@ -31,11 +31,10 @@ class Game(val deck: List<Int> = (1..75).shuffled(Random.Default), count: Int = 
 
         private val digits = listOf("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
 
-        /** What the caller says, for example "B, 14. B, one four." */
-        fun phrase(n: Int, twice: Boolean): String {
-            val first = "${letter(n)}, $n."
-            if (!twice) return first
-            return first + " ${letter(n)}, " + n.toString().map { digits[it - '0'] }.joinToString(" ") + "."
-        }
+        /** What the caller says first, for example "B, 10." */
+        fun phrase(n: Int) = "${letter(n)}, $n."
+
+        /** What the caller says the second time, for example "B, one zero." */
+        fun digitPhrase(n: Int) = "${letter(n)}, " + n.toString().map { digits[it - '0'] }.joinToString(" ") + "."
     }
 }

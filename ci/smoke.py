@@ -49,7 +49,7 @@ def is_call(msg): return re.search(r"\] (?:\D*! )?[BINGO], \d+\.", msg)
 
 def calls():
     # One line per spoken number, in order.
-    return [int(n) for n in re.findall(r"say \[.*?\] (?:\D*! )?[BINGO], (\d+)\. [BINGO],", adb("logcat", "-d", "-s", "BingoCaller"))]
+    return [int(n) for n in re.findall(r"say \[.*?\] (?:\D*! )?[BINGO], (\d+)\.", adb("logcat", "-d", "-s", "BingoCaller"))]
 
 # Slow emulators show "Pixel Launcher isn't responding" over the app. Our own failures are caught in the log below.
 adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
@@ -58,23 +58,22 @@ adb("logcat", "-c")
 adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
 time.sleep(4)
 find("0 of 75 called"); shot("1-ready")
-tap("Settings")
-# Shortest interval, so the 3 second pause is what decides the timing.
-x1, y1, x2, y2 = map(int, re.findall(r"\d+", find("Seconds between numbers")["bounds"]))
-adb("shell", "input", "tap", str(x1 + 45), str((y1 + y2) // 2)); time.sleep(1)
-find("5 seconds"); tap("Back")
 tap("Start"); time.sleep(45); shot("2-calling")
 tap("Stop"); time.sleep(1)
 seen = calls(); print("called:", seen)
 assert len(seen) >= 4 and len(set(seen)) == len(seen), "expected several different numbers"
-find(f"{len(seen)} of 75 called"); time.sleep(10)
+before = len(events()); find(f"{len(seen)} of 75 called"); time.sleep(10)
+assert len(events()) == before, "something was said after Stop"
 assert calls() == seen, "numbers were called after Stop"
 
 log = events()
 starts = [t for t, m in log if is_call(m)]
-gaps = [log[i + 1][0] - log[i][0] for i in range(len(log) - 1) if log[i][1] == "quiet" and is_call(log[i + 1][1])]
-print("pauses:", [round(g, 1) for g in gaps], "between calls:", [round(b - a, 1) for a, b in zip(starts, starts[1:])])
-assert len(gaps) >= 3 and all(2.8 <= g <= 6 for g in gaps), "the pause between calls is wrong"
+is_repeat = lambda m: re.search(r"\] [BINGO], [a-z ]+\.$", m)
+gaps = [log[i + 1][0] - log[i][0] for i in range(len(log) - 1) if log[i][1] == "quiet" and is_repeat(log[i + 1][1])]
+cycles = [b - a for a, b in zip(starts, starts[1:])]
+print("pause before repeat:", [round(g, 1) for g in gaps], "number to number:", [round(c, 1) for c in cycles])
+assert len(gaps) >= 3 and all(2.9 <= g <= 3.6 for g in gaps), "the pause before the repeat is wrong"
+assert all(7.8 <= c <= 9.5 for c in cycles), "the time between numbers is wrong"
 
 def resumed():
     """Seconds from the latest resume to the number that followed it."""

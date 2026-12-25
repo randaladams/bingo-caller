@@ -29,8 +29,8 @@ class BingoTest {
     }
 
     @Test fun phrases() {
-        assertEquals("B, 14. B, one four.", Game.phrase(14, true))
-        assertEquals("O, 65.", Game.phrase(65, false))
+        assertEquals("B, 10.", Game.phrase(10))
+        assertEquals("B, one zero.", Game.digitPhrase(10))
     }
 
     @Test fun knowsMenFromWomen() {
